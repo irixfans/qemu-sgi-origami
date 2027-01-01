@@ -13,8 +13,6 @@ use parking_lot::Mutex;
 use super::GpuContext;
 use crate::backend::{Failure, Wake};
 
-/// The longest a wait on the device may take; long, since a loaded host is slow and not broken.
-const TIMEOUT: Duration = Duration::from_secs(30);
 /// Between polls of the device.
 const POLL: Duration = Duration::from_micros(50);
 
@@ -29,11 +27,13 @@ pub(super) struct Limits {
     broken: AtomicBool,
 }
 
-impl Default for Limits {
-    fn default() -> Limits {
+impl Limits {
+    /// Every wait starts at `limit`, the device's own.
+    pub(super) fn new(limit: Duration) -> Limits {
+        let ms = limit.as_millis() as u64;
         Limits {
-            timeout_ms: AtomicU64::new(TIMEOUT.as_millis() as u64),
-            waiter_ms: AtomicU64::new(TIMEOUT.as_millis() as u64),
+            timeout_ms: AtomicU64::new(ms),
+            waiter_ms: AtomicU64::new(ms),
             held: AtomicBool::new(false),
             broken: AtomicBool::new(false),
         }

@@ -290,6 +290,7 @@ impl GpuContext {
                 sink.lock().get_or_insert_with(|| why.to_string());
             }),
         )?;
+        let limits = wait::Limits::new(gpu.wait_limit());
         Ok(Arc::new(GpuContext {
             #[cfg(any(test, feature = "acceptance"))]
             _closing: Closing,
@@ -299,7 +300,7 @@ impl GpuContext {
             points: Default::default(),
             warming: Default::default(),
             draw_pipes: OnceLock::new(),
-            limits: Default::default(),
+            limits,
             #[cfg(any(test, feature = "acceptance"))]
             batches: Default::default(),
             #[cfg(any(test, feature = "acceptance"))]
@@ -317,6 +318,7 @@ impl GpuContext {
         loss.attach(move |why| {
             sink.lock().get_or_insert_with(|| why.to_string());
         });
+        let limits = wait::Limits::new(gpu.wait_limit());
         Arc::new(GpuContext {
             #[cfg(any(test, feature = "acceptance"))]
             _closing: Closing,
@@ -326,7 +328,7 @@ impl GpuContext {
             points: Default::default(),
             warming: Default::default(),
             draw_pipes: OnceLock::new(),
-            limits: Default::default(),
+            limits,
             #[cfg(any(test, feature = "acceptance"))]
             batches: Default::default(),
             #[cfg(any(test, feature = "acceptance"))]
@@ -585,6 +587,14 @@ impl Backend for WgpuBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_waits_take_the_devices_limit() {
+        let open = GpuContext::open("vulkan", false).or_else(|_| GpuContext::open("vulkan", true));
+        let Ok(ctx) = open else { return };
+        assert_eq!(ctx.timeout(), ctx.gpu.wait_limit());
+        assert_eq!(ctx.waiter_timeout(), ctx.gpu.wait_limit());
+    }
 
     #[test]
     fn a_panic_on_the_compile_thread_fails_the_device() {
