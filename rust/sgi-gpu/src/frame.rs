@@ -120,10 +120,10 @@ impl Drop for SgiGpuFrame {
     fn drop(&mut self) {
         if let Some(e) = self.export.take() {
             // The memory outlives the buffer wgpu wraps around it: free it
-            // once nothing on the GPU can still touch it.
+            // once nothing on the GPU can still touch it, without waiting here.
             self.buffer.destroy();
-            let _ = self.gpu.wait(None);
-            e.free(&self.gpu);
+            e.retire(&self.gpu);
+            self.gpu.poll();
         }
     }
 }
@@ -151,6 +151,7 @@ mod linux {
 
     pub struct Export {
         fd: c_int,
+        device: ash::Device,
         memory: vk::DeviceMemory,
         adapter_id: u64,
     }
@@ -237,19 +238,19 @@ mod linux {
                         mapped_at_creation: false,
                     },
                 );
-                Ok((buffer, Export { fd, memory, adapter_id: render_node(&inst, pd) }))
+                Ok((buffer, Export { fd, device: raw, memory, adapter_id: render_node(&inst, pd) }))
             }
         }
 
-        /// After the buffer's destroy and a wait for the GPU.
-        pub fn free(self, gpu: &Gpu) {
-            // SAFETY: the buffer is destroyed and the queue waited for.
-            unsafe {
-                if let Some(hd) = gpu.device.as_hal::<Vulkan>() {
-                    hd.raw_device().free_memory(self.memory, None);
+        /// After the buffer's destroy: free the memory when the work submitted so far is done.
+        pub fn retire(self, gpu: &Gpu) {
+            gpu.on_done(move || {
+                // SAFETY: the buffer is destroyed and nothing submitted can still reach it.
+                unsafe {
+                    self.device.free_memory(self.memory, None);
+                    libc::close(self.fd);
                 }
-                libc::close(self.fd);
-            }
+            });
         }
     }
 
@@ -308,7 +309,7 @@ mod other {
             Err("no frame export on this platform".into())
         }
 
-        pub fn free(self, _gpu: &Gpu) {}
+        pub fn retire(self, _gpu: &Gpu) {}
     }
 }
 
@@ -413,5 +414,52 @@ mod tests {
         gpu.write(frame.buffer(), 0, bytemuck::cast_slice(&words));
         frame.read(&mut out, 100).unwrap();
         assert!(out.iter().all(|&w| w == 0x0012_3456));
+    }
+
+    /// The inode behind `fd`, which another file reusing the number would not share.
+    #[cfg(target_os = "linux")]
+    fn inode(fd: i64) -> Option<u64> {
+        // SAFETY: `stat` is plain data, and fstat only writes it.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        (unsafe { libc::fstat(fd as c_int, &mut st) } == 0).then_some(st.st_ino)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dropped_frame_keeps_its_memory_until_queued_work_ends() {
+        use ash::vk;
+        use wgpu_hal::api::Vulkan;
+
+        let Some(gpu) = crate::test_util::open_gpu("frame drop") else { return };
+        let frame = SgiGpuFrame::new(&gpu, 64, 64).unwrap();
+        let info = frame.export_info();
+        if info.kind != EXPORT_DMABUF {
+            return eprintln!("SKIPPED: {} cannot export a frame", gpu.caps.adapter);
+        }
+        let exported = inode(info.handle);
+        assert!(exported.is_some());
+        // Hold the queue on a semaphore, then queue work that writes the frame.
+        // SAFETY: the raw handles only make a semaphore and queue a wait on it.
+        let (raw, semaphore) = unsafe {
+            let raw = gpu.device.as_hal::<Vulkan>().unwrap().raw_device().clone();
+            let mut kind = vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
+            let semaphore = raw.create_semaphore(&vk::SemaphoreCreateInfo::default().push_next(&mut kind), None).unwrap();
+            gpu.queue.as_hal::<Vulkan>().unwrap().add_wait_semaphore(semaphore, Some(1), vk::PipelineStageFlags::ALL_COMMANDS);
+            (raw, semaphore)
+        };
+        let mut enc = gpu.encoder("held");
+        enc.clear_buffer(frame.buffer(), 0, None);
+        gpu.submit(enc);
+        drop(frame);
+        gpu.poll();
+        let while_held = inode(info.handle);
+        // SAFETY: a timeline semaphore of this device, signalled once, and destroyed after its wait.
+        unsafe { raw.signal_semaphore(&vk::SemaphoreSignalInfo::default().semaphore(semaphore).value(1)).unwrap() };
+        // Before the wait: work that writes freed memory faults the GPU.
+        assert_eq!(while_held, exported, "freed while work that writes it was queued");
+        gpu.wait(None).unwrap();
+        gpu.poll();
+        unsafe { raw.destroy_semaphore(semaphore, None) };
+        assert_ne!(inode(info.handle), exported, "never freed");
     }
 }

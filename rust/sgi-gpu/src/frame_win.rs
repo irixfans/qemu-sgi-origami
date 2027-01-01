@@ -120,8 +120,8 @@ impl Export {
         Ok(value)
     }
 
-    /// After the buffer is destroyed and the GPU idle.
-    pub fn free(self, _gpu: &Gpu) {}
+    /// wgpu holds the resource until the GPU is done with it; this only closes the handles.
+    pub fn retire(self, _gpu: &Gpu) {}
 }
 
 impl Drop for Export {

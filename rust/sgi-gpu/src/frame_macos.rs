@@ -146,14 +146,17 @@ impl Export {
         }
     }
 
-    /// After the buffer's destroy and a wait for the GPU.
-    pub fn free(self, _gpu: &Gpu) {
-        // SAFETY: the buffer is destroyed and the queue waited for; display-shm
-        // holds its own send right to the port.
-        unsafe {
-            mach_port_deallocate(mach_task_self_, self.port);
-            CFRelease(self.surface);
-        }
+    /// After the buffer's destroy: free the surface when the work submitted so far is done.
+    pub fn retire(self, gpu: &Gpu) {
+        let (surface, port) = (self.surface as usize, self.port);
+        gpu.on_done(move || {
+            // SAFETY: the buffer is destroyed and nothing submitted can still reach it;
+            // display-shm holds its own send right to the port.
+            unsafe {
+                mach_port_deallocate(mach_task_self_, port);
+                CFRelease(surface as _);
+            }
+        });
     }
 }
 
