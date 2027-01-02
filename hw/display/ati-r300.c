@@ -61,8 +61,6 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 #define R300_SLICE_NS           (2 * SCALE_MS)
 #define R300_STILL_FRAMES       8   /* longest wait between looks */
 #define R300_QUIESCE_NS         (10 * NANOSECONDS_PER_SECOND)
-/* An access that waits this long for the engine stops the machine. */
-#define R300_RETRIES            5000
 #define R300_DAC_CNTL           0x58
 #define R300_DAC_8BIT_EN        (1u << 8)
 #define R300_DAC_VGA_ADR_EN     (1u << 13)
@@ -541,35 +539,26 @@ static void r300_vblank_tick(void *opaque)
     r300_pump(opaque);
 }
 
-/*
- * One access to the engine. A write or read the engine would answer BUSY to
- * (the queue is full, or queued work could change the answer) runs the
- * engine for a slice and asks again.
- */
+/* One access to the engine, which completes or faults it at once. */
 static bool r300_access(ATIR300State *s, bool write, uint32_t off,
                         unsigned bits, uint64_t *val)
 {
-    for (unsigned tries = 0; tries < R300_RETRIES; tries++) {
-        int r = write ? iris_engine_write(s->engine, off, bits, *val) :
-                iris_engine_read(s->engine, off, bits, val);
+    int r = write ? iris_engine_write(s->engine, off, bits, *val) :
+            iris_engine_read(s->engine, off, bits, val);
 
-        if (r == IRIS_ENGINE_OK) {
-            if (write && s->collect_gate &&
-                ati_r300_collect_wanted(s->engine) == 1) {
-                s->collect_gen++;
-                r300_collect_schedule(s);
-            }
-            qemu_bh_schedule(s->bh);
-            return true;
-        }
-        if (r != IRIS_ENGINE_BUSY) {
-            r300_check_fault(s);
-            return false;
-        }
-        r300_pump(s);
+    /* Waiting out a BUSY would need a loop that can pump; R300 has none. */
+    g_assert(r != IRIS_ENGINE_BUSY);
+    if (r != IRIS_ENGINE_OK) {
+        r300_check_fault(s);
+        return false;
     }
-    r300_fault(s, "an access waited too long for the engine");
-    return false;
+    if (write && s->collect_gate &&
+        ati_r300_collect_wanted(s->engine) == 1) {
+        s->collect_gen++;
+        r300_collect_schedule(s);
+    }
+    qemu_bh_schedule(s->bh);
+    return true;
 }
 
 /* The register the checks below are about, MM_DATA's target included. */
