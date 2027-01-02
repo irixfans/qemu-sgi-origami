@@ -2072,6 +2072,30 @@ static void test_did_overlay(void)
     qtest_quit(q);
 }
 
+/*
+ * IRIX waits for the live enable to read clear right after enabling; a host
+ * stall that lets a blank copy the shadow first must not hang it.
+ */
+static void test_overlay_enable_read_back(void)
+{
+    QTestState *q = start("");
+
+    setup(q);
+    wr(q, 0x20008, LIST | 1);
+    frame(q);
+    g_assert_cmphex(rd(q, 0x20004), ==, 0);
+    g_assert_cmphex(rd(q, 0x20004), ==, LIST | 1);
+
+    /* Another access in between ends the special answer. */
+    wr(q, 0x20008, LIST);
+    frame(q);
+    wr(q, 0x20008, LIST | 1);
+    frame(q);
+    rd(q, 0x20000);
+    g_assert_cmphex(rd(q, 0x20004), ==, LIST | 1);
+    qtest_quit(q);
+}
+
 static void assert_blocked(QTestState *q)
 {
     g_autoptr(QDict) reply = qtest_qmp(q,
@@ -4953,6 +4977,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gbe/migration", test_migration);
     qtest_add_func("/sgi-gbe/ttl-migration", test_ttl_migration);
     qtest_add_func("/sgi-gbe/did-overlay", test_did_overlay);
+    qtest_add_func("/sgi-gbe/overlay-enable-read-back",
+                   test_overlay_enable_read_back);
     qtest_add_func("/sgi-gbe/i2c-reset-blocker", test_i2c_reset_blocker);
     qtest_add_func("/sgi-gbe/events", test_events);
     qtest_add_func("/sgi-gbe/depth-halves", test_depth_and_halves);

@@ -518,6 +518,13 @@ The model does all of it, and refetches the DID table, on the first dot of
 the line where ``vt_y`` equals the ``vt_vblank_on`` field of VT_4, an
 *approximation*.
 
+IRIX writes OVR_2 with the enable set and at once waits for OVR_1's enable
+to read clear, which a real O2 should answer before the next blank. A host
+can stall the vCPU between the two until after that blank, so the first GBE
+access after an enabling write, if it reads OVR_1, returns OVR_1 as it was
+at the write, an *approximation* (``/sgi-gbe/overlay-enable-read-back``).
+The flag is not migrated.
+
 A write to OVR_1, FRM_2 or DID changes the active copy at once and is
 overwritten at the next vertical blank. Linux and NetBSD write the
 shadow registers, *software expectation*.

@@ -134,6 +134,9 @@ struct SGIO2GBEState {
     bool latched, latched_loaded, latched_select;
     bool cut_reported;      /* a cut field has been logged */
     uint32_t palette_pending;
+    /* The live overlay word before an enable, for the read right after it. */
+    uint32_t ovr_before;
+    bool ovr_enabling;
     GBEScan scan;
     uint64_t frames, timer_ticks, rows_resolved, snapshots;
     int64_t last_ns;
@@ -1269,9 +1272,15 @@ static uint64_t read_reg(void *opaque, hwaddr addr, unsigned size)
 {
     SGIO2GBEState *s = opaque;
     unsigned index;
+    bool enabling = s->ovr_enabling;
 
+    s->ovr_enabling = false;
     sync_clock(s, true);
     arm(s);
+    /* IRIX needs this read to beat the blank, as it does on an O2. */
+    if (enabling && addr == A_GBE_OVR_INHWCTRL) {
+        return s->ovr_before;
+    }
     if (addr >= A_GBE_VC_0 && addr <= VC_LAST) {
         if (addr == VC_LAST) {
             qemu_log_mask(LOG_GUEST_ERROR,
@@ -1403,6 +1412,7 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
     /* Cleared by a stored field that keeps its value. */
     bool changed = true;
     uint64_t old_den, old_num = clock_rate(s, &old_den);
+    s->ovr_enabling = false;
     if (addr >= A_GBE_VC_0 && addr <= VC_LAST) {
         /* A field that ended before this write was taken without it. */
         sync_clock(s, true);
@@ -1488,6 +1498,10 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
         if (!index) {
             write_shape(s, 1, v);
         } else {
+            if (addr == A_GBE_OVR_CONTROL && (v & 1) && !(s->scan.ovr[1] & 1)) {
+                s->ovr_before = s->scan.ovr[1];
+                s->ovr_enabling = true;
+            }
             s->scan.ovr[index] = v & POINTER;
         }
         changed = s->scan.ovr[index] != held;
@@ -1648,6 +1662,7 @@ static void reset_enter(Object *obj, ResetType type)
     memset(s->scan.vt, 0, sizeof(s->scan.vt));
     s->scan.vt[0] = FREEZE;
     memset(s->scan.ovr, 0, sizeof(s->scan.ovr));
+    s->ovr_enabling = false;
     memset(s->scan.frm, 0, sizeof(s->scan.frm));
     memset(s->scan.did, 0, sizeof(s->scan.did));
     memset(s->vc, 0, sizeof(s->vc));
