@@ -30,6 +30,7 @@
 #include "exec/target_page.h"
 #include "exec/translation-block.h"
 #include "exec/watchpoint.h"
+#include "system/tcg.h"
 #include "accel/tcg/cpu-loop.h"
 #include "../tcg-internal.h"
 #include "../trace.h"
@@ -391,7 +392,10 @@ void r10k_staged_rebuild(CPUMIPSState *env)
         r10k_staged_backing_invalidate(env, page, TARGET_PAGE_SIZE);
     }
     r10k_staged_set_tb_key(env);
-    tlb_flush(cs);
+    /* qtest has no TLB, and resets a processor from the main thread. */
+    if (tcg_enabled()) {
+        tlb_flush(cs);
+    }
 }
 
 /*
