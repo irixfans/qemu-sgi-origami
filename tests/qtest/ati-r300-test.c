@@ -2202,6 +2202,8 @@ static void test_gpu_migration_refused(void)
 
             g_assert_nonnull(strstr(desc, "x-gpu=on refuses postcopy and "
                                     "background snapshot"));
+        } else {
+            qtest_prereq_missing("USERFAULTFD", caps[i]);
         }
         qtest_quit(qts);
     }
