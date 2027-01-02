@@ -2020,9 +2020,12 @@ Scan-out
 Two heads read their CRTC registers (geometry, offset, pitch, the pixel format
 and the 8-bit palette) and compose the buffer in frame-buffer memory into a
 console each, as ``0x00RRGGBB`` words, in 8-bit palettised, 15-bit, 16-bit,
-24-bit and 32-bit formats. The picture is built when the console refreshes, not
-at a retrace, after the refresh has run queued draws for at most 2 ms of host
-time; the rest run from the pump, so the picture can lag a large draw. A head
+24-bit and 32-bit formats. The picture is built when the console refreshes
+and, while a :ref:`display-shm <sgi-heads-display-shm>` viewer waits, at a
+retrace too: each one while the picture changes, down to every eighth while it
+is still. It is built after the refresh has run queued draws for at most 2 ms
+of host time; the rest run from the pump, so the picture can lag a large draw.
+A head
 the guest switches off keeps showing its last picture. Flip, stereo and the overlay, TV and panel
 registers are stored without effect; the cases below are refused by name, with
 the ``CRTC_OFFSET_CNTL`` value in the note.
