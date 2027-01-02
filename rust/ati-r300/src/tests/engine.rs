@@ -938,6 +938,38 @@ fn a_refresh_runs_a_bounded_part_of_a_large_draw() {
     assert!(b.eng.stats().fragments < 100_000, "{:?}", b.eng.stats());
 }
 
+#[test]
+fn a_triangle_that_covers_no_pixel_is_still_scanned_a_slice_at_a_time() {
+    let mut b = Bench::with_vram(Box::new(Cpu), 8 << 20);
+    let mut sc = Scene::new();
+    sc.extra = vec![
+        (
+            0x2098,
+            vec![f(512.0), f(512.0), f(-512.0), f(512.0), f(0.5), f(0.5)],
+        ),
+        (0x4e38, vec![(1024 / 2) << 1 | 6 << 21]),
+    ];
+    // A sliver under 1/16 pixel wide whose box is 1000 by 1000 pixels.
+    let ndc = |x: f32, y: f32| [x / 512.0 - 1.0, 1.0 - y / 512.0, 0.0];
+    let pos = [ndc(0.0, 0.25), ndc(1000.0, 1000.25), ndc(1000.0, 1000.3125)].concat();
+    b.ram.put(VERTS, &floats(&pos));
+    b.ram
+        .put(VERTS + 0x1_0000, &floats(&[FLAT, FLAT, FLAT].concat()));
+    let mut p = sc.program();
+    p.0.extend(scissor(0, 0, 1023, 1023));
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    p.0.extend(draw_list(4, 3));
+    b.ring_ib(&p.0);
+    // A 1 ns budget runs one step a call, so each slice takes a call of its own.
+    let mut calls = 1;
+    while b.eng.wait_idle(0, 1) != Idle::Yes {
+        assert_eq!(b.fault(), None);
+        calls += 1;
+    }
+    assert_eq!((b.eng.stats().triangles, b.eng.stats().fragments), (1, 0));
+    assert!(calls > 1_000_000 / (1 << 15), "{calls} calls");
+}
+
 /// A large draw with its first slice rasterised: the draw is part-way through, its op pending.
 fn draw_in_flight(b: &mut Bench) -> u64 {
     start_large_draw(b);

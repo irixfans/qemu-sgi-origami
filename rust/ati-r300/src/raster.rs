@@ -116,11 +116,15 @@ impl Triangle {
         })
     }
 
-    /// The next covered pixel in raster order, or None.
-    #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Option<Sample> {
+    /// The next covered pixel in raster order. Takes one from `left` per pixel tested; None
+    /// means the triangle is finished unless `left` is 0.
+    pub fn next(&mut self, left: &mut usize) -> Option<Sample> {
         while self.y <= self.y1 {
             while self.x <= self.x1 {
+                if *left == 0 {
+                    return None;
+                }
+                *left -= 1;
                 let p = (self.x as i64 * SUB + SUB / 2, self.y as i64 * SUB + SUB / 2);
                 self.x += 1;
                 if let Some(s) = self.cover(p) {
@@ -332,11 +336,12 @@ pub enum Shape {
 }
 
 impl Shape {
-    #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Option<Sample> {
+    /// `left` is the pixels the caller's slice may still test; it must not be 0.
+    pub fn next(&mut self, left: &mut usize) -> Option<Sample> {
         match self {
-            Shape::Tri(t) => t.next(),
-            Shape::Rect(r) => r.next(),
+            Shape::Tri(t) => t.next(left),
+            // Every pixel of a point is covered, so each call tests one.
+            Shape::Rect(r) => r.next().inspect(|_| *left -= 1),
         }
     }
 }
@@ -357,7 +362,7 @@ mod tests {
 
     fn covered(t: [Vertex; 3]) -> Vec<(i32, i32)> {
         let mut t = Triangle::new(t, (0, 0, 100, 100)).unwrap();
-        std::iter::from_fn(|| t.next().map(|s| (s.x, s.y))).collect()
+        std::iter::from_fn(|| t.next(&mut { usize::MAX }).map(|s| (s.x, s.y))).collect()
     }
 
     #[test]
@@ -407,7 +412,7 @@ mod tests {
             (0, 0, 15, 15),
         )
         .unwrap();
-        let s = std::iter::from_fn(|| t.next())
+        let s = std::iter::from_fn(|| t.next(&mut { usize::MAX }))
             .find(|s| (s.x, s.y) == (7, 0))
             .unwrap();
         // At x = 7.5 of 16 the weight of vertex 1 is 0.46875; with w 1 and 4: (0.46875/4) / (0.53125 + 0.46875/4).
@@ -428,14 +433,17 @@ mod tests {
         };
         let mut t = Triangle::new([mk(0, 0), mk(16, 0), mk(0, 16)], (0, 0, 15, 15)).unwrap();
         t.deriv = true;
-        let s = std::iter::from_fn(|| t.next())
+        let s = std::iter::from_fn(|| t.next(&mut { usize::MAX }))
             .find(|s| (s.x, s.y) == (3, 2))
             .unwrap();
         let f = |v: &[u32]| f32::from_bits(v[0]);
         assert!((f(&s.dx) - f(&s.packet) - 1.0 / 16.0).abs() < 1e-5);
         assert!((f(&s.dy) - f(&s.packet) - 1.0 / 8.0).abs() < 1e-5);
         let mut t = Triangle::new([mk(0, 0), mk(16, 0), mk(0, 16)], (0, 0, 15, 15)).unwrap();
-        assert!(t.next().unwrap().dx.is_empty(), "not asked for, not made");
+        assert!(
+            t.next(&mut { usize::MAX }).unwrap().dx.is_empty(),
+            "not asked for, not made"
+        );
     }
 
     /// A point at (x, y) pixels with half sizes in sixteenths, every sample it covers.

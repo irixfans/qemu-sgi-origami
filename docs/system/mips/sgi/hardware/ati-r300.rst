@@ -758,8 +758,9 @@ Draw path
 The engine runs the vertex and fragment programs in integer soft-float
 (fp32 vertex, fp24 fragment), which the GPU pipeline's kernels reproduce word
 for word;
-each draw is rasterised in slices of 32,768 fragments so a large one does not
-hold the machine. The rasteriser, texture unit, blender, stencil and depth
+each draw is rasterised in slices of 32,768 tested pixels, covered or not, so a
+large one does not hold the machine. The rasteriser, texture unit, blender,
+stencil and depth
 tests, clipping and the colour and depth buffers are the engine's own
 fixed definitions, an *approximation* throughout: no source gives the chip's
 subpixel precision, tie rule or interpolation. The engine draws triangle lists,

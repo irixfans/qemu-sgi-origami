@@ -38,7 +38,7 @@ use crate::vram::Vram;
 /// Version 3 states lack the board memory registers, which a load sets from the lent memory.
 pub(crate) const STATE_VERSION: u32 = 4;
 const BATCH: usize = 8192;
-/// Fragments rasterised per slice: bounds the time one call holds the caller.
+/// Pixels tested per slice, covered or not: bounds the time one call holds the caller.
 const SLICE: usize = 1 << 15;
 /// Host time a refresh or an observe spends on queued draws; the pump runs the rest.
 const REFRESH_BUDGET_NS: u64 = 2_000_000;
@@ -902,11 +902,11 @@ impl<M: HostMem> R300Engine<M> {
         })
     }
 
-    /// Rasterise, shade and store up to one slice of a draw's fragments; None when it is done.
+    /// Rasterise, shade and store up to one slice of a draw's pixels; None when it is done.
     fn run_job(&mut self, mut job: Job) -> Option<Job> {
         let mut batch: Vec<crate::raster::Sample> = Vec::new();
-        let mut made = 0;
-        while made < SLICE {
+        let mut left = SLICE;
+        while left > 0 {
             let Some(tri) = job.cur.as_mut() else {
                 let Some(w) = job.work.get(job.next).cloned() else {
                     break;
@@ -939,17 +939,17 @@ impl<M: HostMem> R300Engine<M> {
                 };
                 continue;
             };
-            match tri.next() {
+            match tri.next(&mut left) {
                 Some(s) => {
                     batch.push(s);
-                    made += 1;
                     if batch.len() >= BATCH
                         && !self.flush(&job.cfg, &mut batch, (&mut job.seen, &mut job.hidden))
                     {
                         return None;
                     }
                 }
-                None => job.cur = None,
+                None if left > 0 => job.cur = None,
+                None => {}
             }
         }
         if !self.flush(&job.cfg, &mut batch, (&mut job.seen, &mut job.hidden)) {
