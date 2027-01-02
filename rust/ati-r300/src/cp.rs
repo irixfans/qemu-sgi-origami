@@ -14,6 +14,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::mc::Mc;
 use crate::mem::{read_dwords, write_dword, BufSwap, HostMem};
 use crate::monitor::{self, Monitor};
 use crate::packet::{self, op, Header};
@@ -34,6 +35,8 @@ const DEFERRED_CAP: usize = 1024;
 const OPS_CAP: usize = 4096;
 const QUEUED_CAP: u64 = 1 << 24;
 const EVENT_CAP: usize = 256;
+/// The `Op::header` of the rows a large blit still owes; no packet header is all ones.
+const BLIT_REST: u32 = u32::MAX;
 /// Distinct causes noted before further ones are dropped, so guest input cannot grow the set.
 const NOTE_CAP: usize = 1024;
 
@@ -417,6 +420,14 @@ impl<M: HostMem> Cp<M> {
 
     /// Post an event the back end raised (a vertex fetch that reached no memory).
     pub fn post_event(&mut self, e: Event) {
+        // A refused bus access ends a blit, the rows still queued included.
+        if matches!(e, Event::BusFault { .. })
+            && self.ops.front().is_some_and(|o| o.header == BLIT_REST)
+        {
+            let rest = self.ops.pop_front().unwrap();
+            self.queued -= rest.body.len() as u64;
+            self.issued -= 1;
+        }
         self.post(e);
     }
 
@@ -633,10 +644,29 @@ impl<M: HostMem> Cp<M> {
     /// Move up to `max` ops out, oldest first.
     pub fn drain_ops(&mut self, out: &mut Vec<Op>, max: usize) {
         for _ in 0..max.min(self.ops.len()) {
-            let op = self.ops.pop_front().unwrap();
+            let mut op = self.ops.pop_front().unwrap();
             self.queued -= (op.body.len() + op.payload.len()) as u64;
+            if op.opcode == twod::OP {
+                self.split_blit(&mut op);
+            }
             out.push(op);
         }
+    }
+
+    /// Keep the rows past a large blit's first slice at the head of the queue, as one more op.
+    fn split_blit(&mut self, op: &mut Op) {
+        let Some(body) = twod::split(&mut op.body, &Mc::capture(&self.st)) else {
+            return;
+        };
+        self.queued += body.len() as u64;
+        self.issued += 1;
+        self.ops.push_front(Op {
+            opcode: twod::OP,
+            header: BLIT_REST,
+            body,
+            payload: Vec::new(),
+            generation: op.generation,
+        });
     }
 
     /// The back end finished `n` ops. What waits for idle goes on at the next

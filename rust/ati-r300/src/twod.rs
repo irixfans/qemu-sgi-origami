@@ -174,6 +174,19 @@ impl Surface {
         })
     }
 
+    /// Whether `row` can reach all of the `w` pixels from (`x`, `y`).
+    fn holds(&self, (x, y): (u32, u32), w: u32) -> bool {
+        let mut px = x;
+        while px < x + w {
+            let n = (x + w - px).min(self.run - px % self.run);
+            if self.layout.addr(px, y) + u64::from(n * self.layout.bytes()) > self.room {
+                return false;
+            }
+            px += n;
+        }
+        true
+    }
+
     /// Move a row of pixels starting at (`x`, `y`) between the surface and `buf`, one run of
     /// adjacent bytes at a time.
     fn row<M: HostMem>(
@@ -213,6 +226,9 @@ impl Surface {
         Ok(())
     }
 }
+
+/// Pixels a launch may touch in one op.
+const SLICE: u64 = 1 << 15;
 
 /// The raster operation: bit `p << 2 | s << 1 | d` of the code is the result.
 fn rop3(rop: u32, p: u32, s: u32, d: u32) -> u32 {
@@ -288,8 +304,25 @@ pub fn packet(st: &State, body: &[u32]) -> Result<Vec<Blit>, String> {
         .collect()
 }
 
-/// Run a launched operation.
-pub fn run<M: HostMem>(b: &[u32], mem: &Surfaces<M>, mc: &Mc) -> Result<(), Error> {
+/// A launch checked and clipped: the pixels it touches, None when there are none.
+struct Plan {
+    bytes: u32,
+    rop: u32,
+    brush: u32,
+    mask: u32,
+    ltr: bool,
+    ttb: bool,
+    x0: i32,
+    y0: i32,
+    w: u32,
+    h: u32,
+    sx: i32,
+    sy: i32,
+    dst: Surface,
+    src: Option<Surface>,
+}
+
+fn plan(b: &[u32], mc: &Mc) -> Result<Option<Plan>, Error> {
     let Ok(
         &[gmc, brush, mask, cntl, dst_off, dst_pitch, dst_tile, src_off, src_pitch, src_tile, tl, br, dst_yx, src_yx, size],
     ) = <&Blit>::try_from(b)
@@ -355,7 +388,7 @@ pub fn run<M: HostMem>(b: &[u32], mem: &Surfaces<M>, mc: &Mc) -> Result<(), Erro
     let (x0, y0) = (dx.max(left).max(0), dy.max(top).max(0));
     let (x1, y1) = ((dx + w).min(right), (dy + h).min(bottom));
     if x0 >= x1 || y0 >= y1 {
-        return Ok(());
+        return Ok(None);
     }
     let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
     // Guest sizes reach 16383 square: bound one launch by the memory there is.
@@ -371,6 +404,79 @@ pub fn run<M: HostMem>(b: &[u32], mem: &Surfaces<M>, mc: &Mc) -> Result<(), Erro
         Some(Surface::new(mc, [src_off, src_pitch, src_tile], bytes)?)
     } else {
         None
+    };
+    Ok(Some(Plan {
+        bytes,
+        rop,
+        brush,
+        mask,
+        ltr,
+        ttb,
+        x0,
+        y0,
+        w,
+        h,
+        sx,
+        sy,
+        dst,
+        src,
+    }))
+}
+
+/// Cut a large launch down to its first slice of rows and return the rest, so one step of the
+/// engine stays short. Both are the same launch with the scissor closed on their rows.
+pub fn split(b: &mut [u32], mc: &Mc) -> Option<Vec<u32>> {
+    let p = plan(b, mc).ok()??;
+    if u64::from(p.w) * u64::from(p.h) <= SLICE {
+        return None;
+    }
+    // Only rows the surfaces hold: a launch that runs off memory then stops where it did whole.
+    let rows = (0..p.h.min((SLICE as u32 / p.w).max(1)))
+        .take_while(|&i| {
+            let r = if p.ttb { i } else { p.h - 1 - i };
+            p.dst.holds((p.x0 as u32, p.y0 as u32 + r), p.w)
+                && p.src
+                    .as_ref()
+                    .is_none_or(|s| s.holds((p.sx as u32, p.sy as u32 + r), p.w))
+        })
+        .count() as u32;
+    if rows == 0 || rows == p.h {
+        return None;
+    }
+    // Words 10 and 11 are the scissor's corners, y in the high half.
+    let at_y = |word: u32, y: u32| word & 0xffff | y << 16;
+    let mut rest = b.to_vec();
+    let top = p.y0 as u32;
+    if p.ttb {
+        b[11] = at_y(b[11], top + rows);
+        rest[10] = at_y(rest[10], top + rows);
+    } else {
+        b[10] = at_y(b[10], top + p.h - rows);
+        rest[11] = at_y(rest[11], top + p.h - rows);
+    }
+    Some(rest)
+}
+
+/// Run a launched operation.
+pub fn run<M: HostMem>(b: &[u32], mem: &Surfaces<M>, mc: &Mc) -> Result<(), Error> {
+    let Some(Plan {
+        bytes,
+        rop,
+        brush,
+        mask,
+        ltr,
+        ttb,
+        x0,
+        y0,
+        w,
+        h,
+        sx,
+        sy,
+        dst,
+        src,
+    }) = plan(b, mc)?
+    else {
+        return Ok(());
     };
     // An overlapping copy goes pixel by pixel, so the wrong direction smears as the chip would.
     let span = |s: &Surface, y: u32| {

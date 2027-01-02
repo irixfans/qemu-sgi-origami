@@ -5,6 +5,7 @@ use super::*;
 use crate::acceptance::{Bench, Board, Pm4, Ram};
 use crate::backend::Cpu;
 use crate::vram::Vram;
+use sgi_engine::{BoardEngine, Event, Idle};
 
 /// `GMC_*` words as EXA builds them for 32 bits: destination pitch-offset and solid brush, or
 /// both pitch-offsets and a memory source; colour compare off.
@@ -398,4 +399,81 @@ fn bitblt_multi_reads_a_macro_and_micro_tiled_source_back_linear() {
     for (x, y) in at {
         assert_eq!(b.board.dword(0x1_0000 + y * PITCH + 4 * x), y * 64 + x);
     }
+}
+
+/// Runs the queue a step a call; how many calls it took.
+fn steps(b: &mut Bench) -> u32 {
+    let mut calls = 1;
+    while b.eng.wait_idle(0, 1) != Idle::Yes {
+        calls += 1;
+    }
+    calls
+}
+
+#[test]
+fn a_large_copy_over_itself_runs_in_slices_and_leaves_what_one_pass_leaves() {
+    let po = (2048 / 64) << 22;
+    // Down and right, copied from the far corner; up and left, from the near one.
+    for (dir, from, to) in [(0, yx(399, 299), yx(402, 304)), (3, yx(3, 5), 0)] {
+        let words = [
+            (GUI_MASTER_CNTL, COPY),
+            (DP_CNTL, dir),
+            (SRC_PITCH_OFFSET, po),
+            (DST_PITCH_OFFSET, po),
+            (SRC_Y_X, from),
+            (DST_Y_X, to),
+        ];
+        let mut whole = Card::new();
+        let mut b = Bench::new(Box::new(Cpu));
+        b.wr(DEFAULT_SC_BOTTOM_RIGHT, 0x1fff_1fff);
+        b.wr(WRITE_MASK, !0);
+        for at in (0..1u32 << 20).step_by(4) {
+            assert!(whole.vram.write(u64::from(at), &at.to_le_bytes()));
+            b.poke(at, &at.to_le_bytes());
+        }
+        for (r, v) in words {
+            whole.wr(r, v);
+            b.wr(r, v);
+        }
+        whole.launch(DST_HEIGHT_WIDTH, yx(400, 300)).unwrap();
+        b.wr(DST_HEIGHT_WIDTH, yx(400, 300));
+        let calls = steps(&mut b);
+        assert!(calls > 400 * 300 / (1 << 15), "{calls} calls");
+        let mut want = vec![0; 1 << 20];
+        assert!(whole.vram.read(0, &mut want));
+        assert!(b.board.bytes() == want, "direction {dir}");
+    }
+}
+
+#[test]
+fn a_bus_fault_in_a_sliced_fill_ends_it() {
+    let mut b = Bench::new(Box::new(Cpu));
+    // 64 pages of aperture, the fourth not valid.
+    let pages = (0..64).map(|k| (k != 3).then_some(0x1_0000 + 0x1000 * k));
+    b.ram
+        .map_aperture(u64::from(AGP), 0x1000, pages.collect::<Vec<_>>());
+    for (r, v) in [
+        (0x14c, 0x800f_8000),
+        (0x170, AGP),
+        (DEFAULT_SC_BOTTOM_RIGHT, 0x1fff_1fff),
+        (WRITE_MASK, !0),
+        (DP_CNTL, 3),
+        (GUI_MASTER_CNTL, FILL),
+        (BRUSH_FRGD_CLR, 7),
+        (DST_PITCH_OFFSET, 4 << 22 | AGP >> 10),
+        (DST_Y_X, 0),
+    ] {
+        b.wr(r, v);
+    }
+    b.wr(DST_HEIGHT_WIDTH, yx(64, 1024));
+    steps(&mut b);
+    let mut events = Vec::new();
+    b.eng.drain_events(&mut events, 64);
+    let faults = events
+        .iter()
+        .filter(|e| matches!(e, Event::BusFault { .. }));
+    assert_eq!(faults.count(), 1);
+    // Row 512, where the second slice would have started, is page 32.
+    assert_eq!(b.ram.get(0x1_0000 + 0x1000 * 32), 0);
+    assert_eq!(b.ram.get(0x1_0000), 7);
 }
