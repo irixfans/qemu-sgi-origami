@@ -133,7 +133,7 @@ The model presents:
        *inferred* (the subclass byte: the stock :term:`PROM`
        prints "class 3 subclass 3" for this card too)
    * - Revision, subsystem
-     - ``0x00``, ``0000:0000``
+     - ``0x00``, ``1af4:1100``
      - same
      - ``0x80``, ``1002:4a4d``
      - *approximation*; *inferred* (the X3-256's, on a Prism)
