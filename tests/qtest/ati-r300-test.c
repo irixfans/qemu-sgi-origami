@@ -2422,6 +2422,14 @@ static void test_native_mode_on_display_shm(void)
     qtest_writel(qts, PCI_MEMORY(BAR0_PCI), 0x00778899);
     g_assert_false(step_for_frame(qts, v, seen, &f, 2));
     g_assert_true(step_for_frame(qts, v, seen, &f, 20));
+    seen = f.serial;
+    v_release(v, &f);
+
+    /* However long it stands, a change shows within eight frames or so. */
+    g_assert_false(step_for_frame(qts, v, seen, &f, 100));
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI), 0x00aabbcc);
+    g_assert_true(step_for_frame(qts, v, seen, &f, 12));
+    g_assert_cmphex(v_px(v, &f, 0, 0), ==, 0xaabbcc);
     v_release(v, &f);
     v_close(v);
     qtest_quit(qts);
