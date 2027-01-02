@@ -18,6 +18,8 @@ const char *qemu_get_vm_name(void);
 /* Exit notifiers will run with BQL held. */
 void qemu_add_exit_notifier(Notifier *notify);
 void qemu_remove_exit_notifier(Notifier *notify);
+/* Also for a caller that has to _exit() from inside exit(). */
+void qemu_run_exit_notifiers(void);
 
 void qemu_add_machine_init_done_notifier(Notifier *notify);
 void qemu_remove_machine_init_done_notifier(Notifier *notify);

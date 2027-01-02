@@ -16,6 +16,14 @@ static QLIST_HEAD(, SgiGpuRelease) releases =
     QLIST_HEAD_INITIALIZER(releases);
 static bool registered, released, check;
 
+/* The driver's exit handler can hang on a stuck GPU: run ours and leave. */
+static void sgi_gpu_stuck_exit(void)
+{
+    qemu_run_exit_notifiers();
+    fflush(NULL);
+    _exit(1);
+}
+
 static void sgi_gpu_release_all(void)
 {
     SgiGpuRelease *r;
@@ -79,6 +87,7 @@ void sgi_gpu_add_release(SgiGpuRelease *r, void (*release)(void *opaque),
         return;
     }
     registered = true;
+    sgi_gpu_on_stuck_exit(sgi_gpu_stuck_exit);
     qemu_register_shutdown_notifier(&shutdown);
     qemu_add_vm_change_state_handler_prio(sgi_gpu_release_vm_state, NULL,
                                           INT_MIN);

@@ -291,6 +291,12 @@ pub extern "C" fn sgi_gpu_open() -> *mut SgiGpu {
     ptr::from_ref(dev).cast_mut()
 }
 
+/// Call `f` inside `exit()` if a GPU is still stuck then; it need not return.
+#[no_mangle]
+pub extern "C" fn sgi_gpu_on_stuck_exit(f: extern "C" fn()) {
+    sgi_gpu_core::on_stuck_exit(f);
+}
+
 /// Destroy the process-wide device before exit, after every user has let go of it. 0 on success or
 /// when it never opened; otherwise how many users still hold it, or -1 if it is still opening.
 #[no_mangle]

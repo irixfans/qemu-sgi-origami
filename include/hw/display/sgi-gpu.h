@@ -36,6 +36,9 @@ void sgi_gpu_realize_error(SgiGpu *gpu, const char *who, Error **errp);
  */
 int sgi_gpu_close(void);
 
+/* Call f inside exit() if a GPU is still stuck then; f need not return. */
+void sgi_gpu_on_stuck_exit(void (*f)(void));
+
 /* A board's release of its GPU objects, run once before sgi_gpu_close(). */
 typedef struct SgiGpuRelease {
     void (*release)(void *opaque);
