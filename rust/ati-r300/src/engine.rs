@@ -3,7 +3,7 @@
 //! draw back end behind `sgi_engine::BoardEngine`. Inline: writes pull the
 //! stream and queue one draw, and `run`, `wait_idle` and `quiesce` execute it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -40,6 +40,10 @@ pub(crate) const STATE_VERSION: u32 = 4;
 const BATCH: usize = 8192;
 /// Pixels tested per slice, covered or not: bounds the time one call holds the caller.
 const SLICE: usize = 1 << 15;
+/// Vertices shaded, or primitives assembled, per step of a draw's setup.
+const SETUP: usize = 256;
+/// Pixels one triangle or point is charged against a slice for its setup, covered or not.
+const ITEM: usize = 16;
 /// Host time a refresh or an observe spends on queued draws; the pump runs the rest.
 const REFRESH_BUDGET_NS: u64 = 2_000_000;
 const FULL: (i32, i32, i32, i32) = (0, 0, 8191, 8191);
@@ -140,13 +144,46 @@ struct HeldDraw {
 /// One draw's triangles and points and where rasterising them has got to.
 struct Job {
     cfg: Config,
-    work: Vec<Work>,
-    next: usize,
+    /// The vertices and primitives still to prepare; `work` is complete once this is gone.
+    setup: Option<Box<Setup>>,
+    /// Taken from the front, so a large draw's memory goes a piece at a time.
+    work: VecDeque<Work>,
     cur: Option<Shape>,
     clip: (i32, i32, i32, i32),
     /// Fragments rasterised, and how many of them the clip rectangles and rule hid.
     seen: u64,
     hidden: u64,
+}
+
+/// A draw's vertices and primitives, prepared a step at a time before any pixel.
+struct Setup {
+    prim: u32,
+    ids: Vec<u32>,
+    /// The distinct vertices in first-use order, and where each id is among them.
+    uniq: Vec<u32>,
+    slot: HashMap<u32, usize>,
+    arrays: Vec<(u64, u32, u32)>,
+    immediate: Option<Vec<u32>>,
+    triangles: Vec<[usize; 3]>,
+    segments: Vec<[usize; 2]>,
+    /// Each shaded vertex's point size word.
+    sizes: Vec<u32>,
+    cverts: Vec<ClipVertex>,
+    verts: Vec<Option<Vertex>>,
+    /// The next primitive to assemble.
+    at: usize,
+    dropped: bool,
+}
+
+impl Setup {
+    fn primitives(&self) -> usize {
+        let points = if self.prim == prim::POINTS {
+            self.ids.len()
+        } else {
+            0
+        };
+        self.triangles.len().max(self.segments.len()).max(points)
+    }
 }
 
 enum Step {
@@ -669,8 +706,8 @@ impl<M: HostMem> R300Engine<M> {
         }
     }
 
-    /// Prepare a draw: fetch and shade its vertices, assemble its triangles. The pixels come from
-    /// `run_job`, a slice at a time.
+    /// Check a draw and capture its state. Its vertices, triangles and pixels come from `run_job`,
+    /// a slice at a time.
     fn draw(&mut self, vf: u32, data: &[u32]) -> Option<Job> {
         self.stats.draws += 1;
         let (prim, walk, n) = (vf & 15, vf >> 4 & 3, (vf >> 16) as usize);
@@ -725,25 +762,21 @@ impl<M: HostMem> R300Engine<M> {
                 uniq.len() - 1
             });
         }
-        let src = if walk == 3 {
-            Source::Immediate(data)
-        } else {
-            Source::Arrays(&self.arrays)
-        };
-        let swap = BufSwap::from_bits(cfg.swap);
-        let mem = self.cp.mem();
-        let mut states = Vec::with_capacity(uniq.len());
-        for &id in &uniq {
-            let st = pipeline::inputs(&cfg, &src, id, |a, buf| read_dwords(mem, a, buf, swap));
-            match st {
-                Ok(s) => states.push(s),
-                Err(addr) => {
-                    self.cp.post_event(Event::BusFault { addr, write: false });
-                    self.refuse(format!("a vertex fetch reached no memory at {addr:#x}"));
-                    return None;
-                }
-            }
-        }
+        let setup = Box::new(Setup {
+            prim,
+            arrays: self.arrays.clone(),
+            immediate: (walk == 3).then(|| data.to_vec()),
+            triangles: prim::triangles(prim, n).unwrap_or_default(),
+            segments: prim::segments(prim, n).unwrap_or_default(),
+            sizes: Vec::new(),
+            cverts: Vec::new(),
+            verts: Vec::new(),
+            at: 0,
+            dropped: false,
+            ids,
+            uniq,
+            slot,
+        });
         // The scissor, cut to the rows and columns the target surfaces hold in board memory, so a
         // large scissor over a small buffer shades nothing it cannot store.
         let (cols, rows) = cfg.extent();
@@ -763,14 +796,22 @@ impl<M: HostMem> R300Engine<M> {
         }
         if self.backend.resident() {
             // After the refusals, so a draw no engine takes is refused rather than faulted.
+            let all = setup.uniq.len();
+            let states = self.fetch(&cfg, &setup, 0..all)?;
+            let Setup {
+                ids,
+                slot,
+                triangles,
+                segments,
+                ..
+            } = *setup;
             let of = |i: usize| slot[&ids[i]] as u32;
             let order: Vec<u32> = if prim == prim::POINTS {
                 (0..ids.len()).map(of).collect()
-            } else if let Some(lines) = prim::segments(prim, n) {
-                lines.iter().flatten().map(|&i| of(i)).collect()
+            } else if prim::is_line(prim) {
+                segments.iter().flatten().map(|&i| of(i)).collect()
             } else {
-                let tris = prim::triangles(prim, n).unwrap_or_default();
-                tris.iter().flatten().map(|&i| of(i)).collect()
+                triangles.iter().flatten().map(|&i| of(i)).collect()
             };
             self.held_draw = Some(HeldDraw {
                 cfg,
@@ -781,26 +822,77 @@ impl<M: HostMem> R300Engine<M> {
             });
             return None;
         }
-        for chunk in states.chunks_mut(4096) {
+        Some(Job {
+            cfg,
+            setup: Some(setup),
+            work: VecDeque::new(),
+            cur: None,
+            clip,
+            seen: 0,
+            hidden: 0,
+        })
+    }
+
+    /// The inputs of the distinct vertices in `range`; None when the draw is refused.
+    fn fetch(
+        &mut self,
+        cfg: &Config,
+        setup: &Setup,
+        range: std::ops::Range<usize>,
+    ) -> Option<Vec<VertexState>> {
+        let src = match &setup.immediate {
+            Some(data) => Source::Immediate(data),
+            None => Source::Arrays(&setup.arrays),
+        };
+        let swap = BufSwap::from_bits(cfg.swap);
+        let mem = self.cp.mem();
+        let mut states = Vec::with_capacity(range.len());
+        for &id in &setup.uniq[range] {
+            let st = pipeline::inputs(cfg, &src, id, |a, buf| read_dwords(mem, a, buf, swap));
+            match st {
+                Ok(s) => states.push(s),
+                Err(addr) => {
+                    self.cp.post_event(Event::BusFault { addr, write: false });
+                    self.refuse(format!("a vertex fetch reached no memory at {addr:#x}"));
+                    return None;
+                }
+            }
+        }
+        Some(states)
+    }
+
+    /// Shade the next vertices, or assemble the next primitives into `work`. None when the draw
+    /// is refused, else how many were done and whether any setup is left.
+    fn prepare(
+        &mut self,
+        cfg: &Config,
+        setup: &mut Setup,
+        work: &mut VecDeque<Work>,
+    ) -> Option<(usize, bool)> {
+        let stuffed = setup.prim == prim::POINTS && cfg.stuff & 1 != 0;
+        let from = setup.cverts.len();
+        if from < setup.uniq.len() {
+            let upto = setup.uniq.len().min(from + SETUP);
+            let mut states = self.fetch(cfg, setup, from..upto)?;
+            let chunk = &mut states[..];
             if !self.offload("the vertex program", &mut |b| {
                 b.vertices(&cfg.vprog, &cfg.vconsts, chunk)
             }) {
                 self.stats.refused += 1;
                 return None;
             }
+            for st in &states {
+                setup.sizes.push(st.out[1][0]);
+                let c = pipeline::clip_vertex(cfg, st, stuffed);
+                setup.verts.push(pipeline::project(cfg, &c));
+                setup.cverts.push(c);
+            }
+            return Some((upto - from, true));
         }
-        let stuffed = prim == prim::POINTS && cfg.stuff & 1 != 0;
-        let cverts: Vec<ClipVertex> = states
-            .iter()
-            .map(|s| pipeline::clip_vertex(&cfg, s, stuffed))
-            .collect();
-        let verts: Vec<Option<Vertex>> =
-            cverts.iter().map(|c| pipeline::project(&cfg, c)).collect();
-
-        let mut dropped = false;
-        let mut assembled: Vec<Work> = Vec::new();
-        let tris = prim::triangles(prim, n).unwrap_or_default();
-        for t in tris {
+        let (ids, slot, cverts) = (&setup.ids, &setup.slot, &setup.cverts);
+        let end = setup.primitives().min(setup.at + SETUP);
+        let at = setup.at..end;
+        for t in setup.triangles.get(at.clone()).unwrap_or_default() {
             let ix = t.map(|i| slot[&ids[i]]);
             if cfg.clip {
                 match clip::clip(&ix.map(|i| &cverts[i]), cfg.dx_clip) {
@@ -808,64 +900,61 @@ impl<M: HostMem> R300Engine<M> {
                     Clipped::Inside => {}
                     Clipped::Polygon(poly) => {
                         let pv: Option<Vec<Vertex>> =
-                            poly.iter().map(|c| pipeline::project(&cfg, c)).collect();
+                            poly.iter().map(|c| pipeline::project(cfg, c)).collect();
                         match pv {
                             Some(pv) => {
                                 for k in 1..pv.len() - 1 {
-                                    assembled.push(Work::Tri([
+                                    work.push_back(Work::Tri([
                                         pv[0].clone(),
                                         pv[k].clone(),
                                         pv[k + 1].clone(),
                                     ]));
                                 }
                             }
-                            None => dropped = true,
+                            None => setup.dropped = true,
                         }
                         continue;
                     }
                 }
             }
             match ix
-                .map(|i| verts[i].clone())
+                .map(|i| setup.verts[i].clone())
                 .into_iter()
                 .collect::<Option<Vec<_>>>()
             {
-                Some(v) => assembled.push(Work::Tri(v.try_into().unwrap())),
-                None => dropped = true,
+                Some(v) => work.push_back(Work::Tri(v.try_into().unwrap())),
+                None => setup.dropped = true,
             }
         }
-        if prim == prim::POINTS {
+        if setup.prim == prim::POINTS {
             let half = (
                 cfg.subpixels(cfg.point_half.0),
                 cfg.subpixels(cfg.point_half.1),
             );
             let stuff = stuffed.then(|| Stuff {
-                slots: pipeline::stuff_slots(&cfg),
+                slots: pipeline::stuff_slots(cfg),
                 corners: cfg.point_st,
             });
-            for &id in &ids {
+            for &id in &ids[at.clone()] {
                 let c = &cverts[slot[&id]];
                 if cfg.clip && !clip::point_kept(c, cfg.dx_clip, cfg.disc) {
                     continue;
                 }
                 // The vertex's own size is square, in slot 1, and the register's is not used.
                 let half = if cfg.per_vertex_point_size() {
-                    let h = prim::vertex_half(
-                        states[slot[&id]].out[1][0],
-                        cfg.subpixel,
-                        cfg.point_minmax,
-                    );
+                    let h =
+                        prim::vertex_half(setup.sizes[slot[&id]], cfg.subpixel, cfg.point_minmax);
                     (cfg.subpixels(h), cfg.subpixels(h))
                 } else {
                     half
                 };
-                match pipeline::project(&cfg, c) {
-                    Some(v) => assembled.push(Work::Point(v, half, stuff.clone())),
-                    None => dropped = true,
+                match pipeline::project(cfg, c) {
+                    Some(v) => work.push_back(Work::Point(v, half, stuff.clone())),
+                    None => setup.dropped = true,
                 }
             }
         }
-        for [a, b] in prim::segments(prim, n).unwrap_or_default() {
+        for &[a, b] in setup.segments.get(at).unwrap_or_default() {
             let (ca, cb) = (&cverts[slot[&ids[a]]], &cverts[slot[&ids[b]]]);
             let ends = if cfg.clip {
                 match clip::clip_line(ca, cb, cfg.dx_clip) {
@@ -875,43 +964,50 @@ impl<M: HostMem> R300Engine<M> {
             } else {
                 [ca.clone(), cb.clone()]
             };
-            match ends.map(|c| pipeline::project(&cfg, &c)) {
+            match ends.map(|c| pipeline::project(cfg, &c)) {
                 [Some(a), Some(b)] => {
                     let h = cfg.subpixels(cfg.line_half);
-                    assembled.extend(
+                    work.extend(
                         prim::line(&a, &b, h, cfg.line_end == 2)
                             .into_iter()
                             .flatten()
                             .map(Work::Tri),
                     );
                 }
-                _ => dropped = true,
+                _ => setup.dropped = true,
             }
         }
-        if dropped {
+        let done = end - std::mem::replace(&mut setup.at, end);
+        if end < setup.primitives() {
+            return Some((done, true));
+        }
+        if setup.dropped {
             self.cp.note_text(DROPPED.into());
         }
-        Some(Job {
-            cfg,
-            work: assembled,
-            next: 0,
-            cur: None,
-            clip,
-            seen: 0,
-            hidden: 0,
-        })
+        Some((done, false))
     }
 
     /// Rasterise, shade and store up to one slice of a draw's pixels; None when it is done.
     fn run_job(&mut self, mut job: Job) -> Option<Job> {
         let mut batch: Vec<crate::raster::Sample> = Vec::new();
         let mut left = SLICE;
+        // A full chunk of setup fills a slice; a small draw goes on to its pixels at once.
+        while let Some(setup) = job.setup.as_mut() {
+            if left == 0 {
+                return Some(job);
+            }
+            let (items, more) = self.prepare(&job.cfg, setup, &mut job.work)?;
+            left = left.saturating_sub(items * (SLICE / SETUP));
+            if !more {
+                job.setup = None;
+            }
+        }
         while left > 0 {
             let Some(tri) = job.cur.as_mut() else {
-                let Some(w) = job.work.get(job.next).cloned() else {
+                let Some(w) = job.work.pop_front() else {
                     break;
                 };
-                job.next += 1;
+                left = left.saturating_sub(ITEM);
                 job.cur = match w {
                     Work::Tri(v) => {
                         let positive = crate::raster::area(&v) > 0;
@@ -955,7 +1051,7 @@ impl<M: HostMem> R300Engine<M> {
         if !self.flush(&job.cfg, &mut batch, (&mut job.seen, &mut job.hidden)) {
             return None;
         }
-        if job.cur.is_some() || job.next < job.work.len() {
+        if job.cur.is_some() || !job.work.is_empty() {
             return Some(job);
         }
         self.note_hidden(job.seen, job.hidden);

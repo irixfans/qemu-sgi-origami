@@ -970,6 +970,39 @@ fn a_triangle_that_covers_no_pixel_is_still_scanned_a_slice_at_a_time() {
     assert!(calls > 1_000_000 / (1 << 15), "{calls} calls");
 }
 
+#[test]
+fn a_draw_of_many_vertices_is_set_up_in_steps_and_draws_what_small_draws_draw() {
+    // 400 small triangles on a 20 by 20 grid, each with its own colour.
+    let (mut pos, mut col) = (vec![], vec![]);
+    for i in 0..400u32 {
+        let (x, y) = ((i % 20) as f32, (i / 20) as f32);
+        let at = |x: f32, y: f32| [x / 10.0 - 1.0, 1.0 - y / 10.0, 0.0];
+        pos.extend([at(x, y), at(x + 1.0, y), at(x, y + 1.0)].concat());
+        col.extend([[x / 20.0, y / 20.0, 0.5, 1.0]; 3].concat());
+    }
+    let sc = Scene::new();
+    let mut split = bench();
+    for (pos, col) in pos.chunks(9 * 50).zip(col.chunks(12 * 50)) {
+        draw_with(&mut split, &sc, pos, col, 4);
+    }
+    let mut b = bench();
+    b.ram.put(VERTS, &floats(&pos));
+    b.ram.put(VERTS + 0x1_0000, &floats(&col));
+    let mut p = sc.program();
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    p.0.extend(draw_list(4, 1200));
+    b.ring_ib(&p.0);
+    let mut calls = 1;
+    while b.eng.wait_idle(0, 1) != Idle::Yes {
+        assert_eq!(b.fault(), None);
+        calls += 1;
+    }
+    assert!(calls > 1200 / 256 + 400 / 256, "{calls} calls");
+    assert_eq!(b.eng.stats().triangles, 400);
+    assert!(b.eng.stats().fragments > 0);
+    assert!(b.board.bytes() == split.board.bytes());
+}
+
 /// A large draw with its first slice rasterised: the draw is part-way through, its op pending.
 fn draw_in_flight(b: &mut Bench) -> u64 {
     start_large_draw(b);
