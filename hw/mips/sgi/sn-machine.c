@@ -5237,6 +5237,11 @@ static void sgi_machine_pay_byte_order(SGIMachineState *s)
     }
 }
 
+static void sgi_machine_pay_byte_order_bh(void *opaque)
+{
+    sgi_machine_pay_byte_order(opaque);
+}
+
 /*
  * The rest of a cold start: the @parts reset, and the processors run again
  * if the node's module has power when the start gets here. Nothing else is
@@ -5308,7 +5313,9 @@ static void sgi_machine_restart_finish_bh(void *opaque)
             sgi_hub_set_cpu_enable(&node->hub, slice, true, true);
         }
     }
-    sgi_machine_pay_byte_order(s);
+    /* A vCPU may be running this one; only the main loop runs that context. */
+    aio_bh_schedule_oneshot(iohandler_get_aio_context(),
+                            sgi_machine_pay_byte_order_bh, s);
 out:
     g_ptr_array_unref(r->parts);
     g_free(r->nodes);
@@ -10798,8 +10805,11 @@ static void sgi_machine_set_x_cpu_byte_order(Object *obj, const char *value,
                    "processors");
         return;
     }
-    /* A restart still owed resets them big-endian: set the order after it. */
-    if (sgi_machine_restart_owed(s) &&
+    /*
+     * A restart still owed resets them big-endian: set the order after it.
+     * A held value not applied yet is replaced, or it would undo this one.
+     */
+    if ((sgi_machine_restart_owed(s) || s->owed_byte_order) &&
         (!strcmp(value, "big") || !strcmp(value, "little"))) {
         s->owed_byte_order = !strcmp(value, "big") ? "big" : "little";
         return;
@@ -11422,7 +11432,7 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "x-cpu-byte-order",
         "Not hardware: big or little, the CPUs' byte order. Setting the "
         "other one with qom-set, running or stopped, resets only the CPUs, "
-        "which come up in it a moment later, at "
+        "which have come up in it when the set returns, at "
         "x-restart-entry; the Hub or Bedrock, the bridges and RAM keep "
         "their state. No guest "
         "register triggers it. It reads big again after a machine reset.");

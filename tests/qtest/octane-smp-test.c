@@ -737,6 +737,20 @@ static void test_restart_le(gconstpointer data)
     restart(qts, LE_RAM_ENTRY);
     check_order(qts, false, 2);
     g_assert_true(order_is(qts, "little"));
+
+    /* A restart of the running machine leaves a held CPU held. */
+    qtest_memset(qts, MAILBOX_PHYS, 0, 0x40);
+    qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    check_order(qts, true, 2);
+    qtest_writel(qts, HEART_REGS + 0x20, BANK_128M_WRAP);
+    set_mode(qts, HOLD(1), true);
+    g_usleep(STILL_US);
+    set_order(qts, "little");
+    check_order(qts, false, 1);
+    g_usleep(STILL_US);
+    check_order(qts, false, 1);
+    set_mode(qts, HOLD(1), false);
+    check_order(qts, false, 2);
     qtest_quit(qts);
 }
 

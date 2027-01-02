@@ -55,7 +55,8 @@ bool sgi_cpu_restart_entry_valid(uint64_t entry, Error **errp);
 
 /*
  * Restart every CPU in @order at KSEG0 + @entry (0: the reset vector), then
- * run @resync under the BQL to re-drive the lines the reset dropped.
+ * run @resync to re-drive the lines the reset dropped. Main thread only. All
+ * have restarted when it returns.
  */
 bool sgi_cpu_restart(CPUState *first, const char *order, uint64_t entry,
                      void (*resync)(void *opaque), void *opaque,

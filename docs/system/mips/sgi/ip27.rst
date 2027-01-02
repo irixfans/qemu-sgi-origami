@@ -1819,20 +1819,19 @@ guest can set them.
 ``x-cpu-byte-order`` reads ``big`` or ``little``, the byte order the
 processors run in now, taken from Config bit 15. Setting the other value
 with ``qom-set`` on ``/machine``, with the machine running or stopped,
-restarts every processor of every node at once in that order, and the
-property reads the new value once they have, a moment after the set
-returns. Setting the value the processors already run in restarts nothing,
-though during a guest's restart, below, it still replaces a held value. The
-restart flushes the translated blocks, which are not keyed on byte order.
-The Hub, the Bridge, the Crossbow and RAM keep their state, and so does
-the PROM's work in them. The Hub's lines are driven again, and a
-processor the Hub has disabled stays halted until its enable is set.
-Restarting the processors alone is an *approximation*: hardware loads
-the mode bits only at power-on or cold reset, which restarts more than
-the processors. The restart is the CPU model's cold reset, so the TLB,
-Cause and the timer start afresh. The machines of
-:ref:`sgi-ip35-cpu-byte-order` and the Octane
-(:ref:`sgi-ip30-cpu-byte-order`) accept the properties too.
+restarts every processor of every node at once in that order. They have all
+restarted, and the property reads the new value, when the set returns. Setting
+the value the processors already run in restarts nothing, though during a
+guest's restart, below, it still replaces a held value. The restart flushes
+the translated blocks, which are not keyed on byte order. The Hub, the Bridge,
+the Crossbow and RAM keep their state, and so does the PROM's work in them.
+The Hub's lines are driven again, and a processor the Hub has disabled stays
+halted until its enable is set. Restarting the processors alone is an
+*approximation*: hardware loads the mode bits only at power-on or cold reset,
+which restarts more than the processors. The restart is the CPU model's cold
+reset, so the TLB, Cause and the timer start afresh. The machines of
+:ref:`sgi-ip35-cpu-byte-order` and the Octane (:ref:`sgi-ip30-cpu-byte-order`)
+accept the properties too.
 
 A guest's restart takes several steps in the emulator, and each resets the
 processors big-endian. It is the Hub port reset or, on a Bedrock machine

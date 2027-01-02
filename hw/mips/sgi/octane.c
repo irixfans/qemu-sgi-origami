@@ -603,16 +603,21 @@ static void octane_cpu_disable(void *opaque, int n, int level)
     }
 }
 
-/* Resuming the machine resumes every vCPU, so held ones stop again. */
-static void octane_vm_state_changed(void *opaque, bool running, RunState state)
+/* A resume of every vCPU resumes the held ones too, so they stop again. */
+static void octane_hold_cpus(OctaneMachineState *s)
 {
-    OctaneMachineState *s = opaque;
-
-    for (unsigned int n = 0; running && n < HEART_PROCESSORS; n++) {
+    for (unsigned int n = 0; n < HEART_PROCESSORS; n++) {
         if (s->held & (1u << n)) {
             async_run_on_cpu(s->cpu[n], octane_sync_cpu,
                              RUN_ON_CPU_HOST_PTR(s));
         }
+    }
+}
+
+static void octane_vm_state_changed(void *opaque, bool running, RunState state)
+{
+    if (running) {
+        octane_hold_cpus(opaque);
     }
 }
 
@@ -1058,6 +1063,7 @@ static void octane_restart_resync(void *opaque)
 {
     sgi_heart_resync_cpu(SGI_HEART(object_resolve_path_component(
         OBJECT(opaque), "heart")));
+    octane_hold_cpus(opaque);
 }
 
 static char *octane_get_x_cpu_byte_order(Object *obj, Error **errp)
@@ -1303,9 +1309,9 @@ static void octane_class_add_properties(ObjectClass *oc, const char *product)
     object_class_property_set_description(oc, "x-cpu-byte-order",
         "Not hardware: big or little, the CPU's byte order. Setting the "
         "other one with qom-set, running or stopped, resets only the CPU, "
-        "which comes up in it a moment later, at x-restart-entry; HEART, "
-        "the Bridge and RAM keep their state. No guest register triggers "
-        "it. It reads big again after a machine reset.");
+        "which has come up in it when the set returns, at "
+        "x-restart-entry; HEART, the Bridge and RAM keep their state. No "
+        "guest register triggers it. It reads big again after a machine reset.");
     object_class_property_add(oc, "x-restart-entry", "uint64", NULL,
                               octane_get_x_restart_entry,
                               octane_set_x_restart_entry, NULL, NULL);

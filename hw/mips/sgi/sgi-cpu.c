@@ -6,7 +6,6 @@
 
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
-#include "qemu/main-loop.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
@@ -18,6 +17,8 @@
 #include "cpu.h"
 #include "tcg/system/idle-detect.h"
 #include "exec/tb-flush.h"
+#include "system/cpus.h"
+#include "system/runstate.h"
 #include "system/system.h"
 
 /* Set @name on @dev to @value unless -cpu or -global already named it. */
@@ -117,13 +118,6 @@ bool sgi_cpu_flash_mode_word(const uint8_t *flash, size_t size,
     return true;
 }
 
-typedef struct SGICpuRestart {
-    bool big;
-    uint64_t entry;
-    void (*resync)(void *opaque);
-    void *opaque;
-} SGICpuRestart;
-
 const char *sgi_cpu_byte_order(CPUState *cpu)
 {
     return !cpu || extract32(MIPS_CPU(cpu)->env.CP0_Config0, CP0C0_BE, 1) ?
@@ -140,42 +134,13 @@ bool sgi_cpu_restart_entry_valid(uint64_t entry, Error **errp)
     return true;
 }
 
-/* One exclusive section restarts every CPU and flushes, so none runs mixed. */
-static void sgi_cpu_restart_work(CPUState *first, run_on_cpu_data data)
-{
-    SGICpuRestart *r = data.host_ptr;
-    CPUState *cs;
-
-    /* The reset and the machine's lines are the main loop's to touch. */
-    bql_lock();
-    CPU_FOREACH(cs) {
-        MIPSCPU *cpu = MIPS_CPU(cs);
-
-        cpu->is_big_endian = r->big;
-        cpu_reset(cs);
-        /* A board's mode word set the order at reset; the restart wins. */
-        cpu->env.CP0_Config0 = deposit32(cpu->env.CP0_Config0, CP0C0_BE, 1,
-                                         r->big);
-        /* A later cold reset loads the board's word, or big-endian. */
-        cpu->is_big_endian = true;
-        if (r->entry) {
-            cpu_set_pc(cs, (uint64_t)(int32_t)0x80000000 + r->entry);
-        }
-    }
-    if (r->resync) {
-        r->resync(r->opaque);
-    }
-    bql_unlock();
-    /* Translated blocks are not keyed on Config0.BE. */
-    tb_flush__exclusive_or_serial();
-    g_free(r);
-}
-
+/* Every CPU is paused, reset in place and resumed at once. */
 bool sgi_cpu_restart(CPUState *first, const char *order, uint64_t entry,
                      void (*resync)(void *opaque), void *opaque,
                      Error **errp)
 {
-    SGICpuRestart *r;
+    bool running = false;
+    CPUState *cs;
     bool big;
 
     if (!strcmp(order, "big")) {
@@ -186,15 +151,41 @@ bool sgi_cpu_restart(CPUState *first, const char *order, uint64_t entry,
         error_setg(errp, "x-cpu-byte-order takes big or little");
         return false;
     }
+    /* A vCPU thread would wait for itself to pause. */
+    assert(!qemu_in_vcpu_thread());
     if (big == extract32(MIPS_CPU(first)->env.CP0_Config0, CP0C0_BE, 1)) {
         return true;
     }
-    r = g_new0(SGICpuRestart, 1);
-    r->big = big;
-    r->entry = entry;
-    r->resync = resync;
-    r->opaque = opaque;
-    async_safe_run_on_cpu(first, sgi_cpu_restart_work, RUN_ON_CPU_HOST_PTR(r));
+    CPU_FOREACH(cs) {
+        running |= !cs->stopped;
+    }
+    if (running) {
+        pause_all_vcpus();
+    }
+    CPU_FOREACH(cs) {
+        MIPSCPU *cpu = MIPS_CPU(cs);
+
+        cpu->is_big_endian = big;
+        cpu_reset(cs);
+        /* A board's mode word set the order at reset; the restart wins. */
+        cpu->env.CP0_Config0 = deposit32(cpu->env.CP0_Config0, CP0C0_BE, 1,
+                                         big);
+        /* A later cold reset loads the board's word, or big-endian. */
+        cpu->is_big_endian = true;
+        if (entry) {
+            cpu_set_pc(cs, (uint64_t)(int32_t)0x80000000 + entry);
+        }
+        /* Translated blocks are not keyed on BE: flush before any CPU runs. */
+        queue_tb_flush(cs);
+    }
+    if (resync) {
+        resync(opaque);
+    }
+    /* A reset or shutdown asked for meanwhile keeps them paused until then. */
+    if (running && !qemu_reset_requested_get() &&
+        !qemu_shutdown_requested_get()) {
+        resume_all_vcpus();
+    }
     return true;
 }
 

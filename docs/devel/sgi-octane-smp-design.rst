@@ -35,7 +35,7 @@ The Octane follows the same shape. What carries over:
 - A ``cpu-base``/``processors`` pair on the node ASIC naming which vCPUs it
   serves, and a requester function built on ``current_cpu``.
 - ``sgi_cpu_restart()`` in ``hw/mips/sgi/sgi-cpu.c`` already restarts every
-  CPU in one exclusive section, so ``x-cpu-byte-order`` needs no new code.
+  CPU while all of them are paused, so ``x-cpu-byte-order`` needs no new code.
 - The bare-metal two-CPU qtest scaffolding of
   ``tests/qtest/sn0-mttcg-test.c`` (``sgi-mips-emit.h``, ``sgi-wait.h``) and
   the ``-M octane -bios IMAGE`` pattern of ``tests/qtest/sgi-heart-cpu-test.c``.

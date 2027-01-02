@@ -170,6 +170,46 @@ static void test_entry(const void *data)
     qtest_quit(qts);
 }
 
+/* Every CPU's Config0.BE now, with no polling. */
+static void check_all_cpus(QTestState *qts, unsigned int cpus, bool be)
+{
+    g_autofree char *regs = qtest_hmp(qts, "info registers -a");
+    unsigned int n = 0;
+
+    for (char *p = regs; (p = strstr(p, "Config0 ")); n++) {
+        p += strlen("Config0 ");
+        g_assert_cmphex(g_ascii_strtoull(p, NULL, 0) & CONFIG0_BE, ==,
+                        be ? CONFIG0_BE : 0);
+    }
+    g_assert_cmpuint(n, ==, cpus);
+}
+
+/*
+ * Set on a running machine, the order has reached every CPU when the set
+ * returns, so no CPU's restart is left to undo a reset that follows.
+ */
+static void test_entry_running(void)
+{
+    QTestState *qts = start(2, false, "");
+
+    put_le_stub(qts);
+    check_big_endian(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+                             "{'path': '/machine', 'property': "
+                             "'x-restart-entry', 'value': %u}}", LE_RAM_ENTRY);
+    for (unsigned int i = 0; i < 20; i++) {
+        set_order(qts, "little");
+        check_all_cpus(qts, 2, false);
+        qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+        qtest_qmp_eventwait(qts, "RESET");
+        check_all_cpus(qts, 2, true);
+    }
+    qtest_memset(qts, MAILBOX_PHYS, 0, 0x40);
+    set_order(qts, "little");
+    check_little_endian(qts, 2);
+    qtest_quit(qts);
+}
+
 /* Whole-machine resets, by the Hub's port reset or the monitor, undo it. */
 static void reset_to_big(QTestState *qts, bool hub)
 {
@@ -438,9 +478,9 @@ static void hold_restart(QTestState *qts, bool hold)
  * A harness sets the order as soon as it reads big after a port reset, here
  * before the start has run the processors: the set is applied after it.
  */
-static void test_set_during_port_reset(void)
+static void check_set_during_port_reset(const char *extra)
 {
-    QTestState *qts = start(1, true, "");
+    QTestState *qts = start(1, true, extra);
     gint64 end;
 
     check_big_endian(qts);
@@ -465,6 +505,25 @@ static void test_set_during_port_reset(void)
     check_little_endian(qts, 1);
     g_assert_true(order_is(qts, "little"));
     qtest_quit(qts);
+}
+
+static void test_set_during_port_reset(void)
+{
+    check_set_during_port_reset("");
+}
+
+/* Recording finishes the start on the vCPU's thread, which cannot apply it. */
+static void test_set_during_port_reset_record(void)
+{
+    g_autofree char *file = NULL;
+    g_autofree char *extra = NULL;
+    int fd = g_file_open_tmp("sn0-restart-le-XXXXXX", &file, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    extra = g_strdup_printf("-icount shift=3,rr=record,rrfile=%s", file);
+    check_set_during_port_reset(extra);
+    unlink(file);
 }
 
 /* The machine's own reset drops a held set. */
@@ -519,6 +578,8 @@ int main(int argc, char **argv)
                         test_entry);
     qtest_add_data_func("/mips64/sn0/restart-le/entry-two-cpus",
                         GUINT_TO_POINTER(2), test_entry);
+    qtest_add_func("/mips64/sn0/restart-le/entry-running",
+                   test_entry_running);
     qtest_add_func("/mips64/sn0/restart-le/reset-vector", test_reset_vector);
     qtest_add_func("/mips64/sn0/restart-le/snapshot-load", test_snapshot_load);
     qtest_add_func("/mips64/sn0/restart-le/flash-word-little",
@@ -540,6 +601,8 @@ int main(int argc, char **argv)
                    test_soft_reset_keeps_order);
     qtest_add_func("/mips64/sn0/restart-le/set-during-port-reset",
                    test_set_during_port_reset);
+    qtest_add_func("/mips64/sn0/restart-le/set-during-port-reset-record",
+                   test_set_during_port_reset_record);
     qtest_add_func("/mips64/sn0/restart-le/set-during-port-reset-dropped",
                    test_set_during_port_reset_dropped);
     qtest_add_func("/mips64/sn0/restart-le/refusals", test_refusals);

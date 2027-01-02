@@ -1339,8 +1339,8 @@ window or device of the guest can set them. The IP27 page describes what
 they do; the parts specific to the Bedrock follow.
 
 Setting ``x-cpu-byte-order`` restarts every processor of every node at once
-with the CPU model's cold reset, in one exclusive section, and flushes the
-translated blocks. The Bedrocks, the bridges and RAM keep their state, so
+with the CPU model's cold reset, while all of them are paused, and flushes
+the translated blocks. The Bedrocks, the bridges and RAM keep their state, so
 the memory configuration the firmware wrote still maps RAM. Restarting the
 processors alone is an *approximation*: hardware loads the mode bits only
 at power-on or cold reset, which restarts more than the processors. The
