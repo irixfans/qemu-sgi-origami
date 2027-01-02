@@ -415,8 +415,9 @@ execution`` (evidence ``ia64-prism-t2-login-2026-12-30``). Each of those runs
 printed ``FAILED`` for the journal, udev, hwdb-update and polkit units, whose
 timeouts systemd recovered from; they were not examined.
 
-That the alarm killed the generators is *established* from the guest's own log: a
-run with systemd debug logging on an optimised build printed ``(sd-gens)`` forking
+The guest's own log shows that the alarm killed the generators (in a model run,
+evidence ``ia64-prism-t2-freeze-2027-01-01``): a run with systemd debug logging
+on an optimised build printed ``(sd-gens)`` forking
 ``(generators)`` at 256.8 s and ``'(generators)' terminated by signal ALRM`` at
 286.9 s, then the ``Protocol error`` and ``Freezing execution`` lines. In systemd
 262 that error only means the child exited non-zero; no ``clone``, ``unshare`` or

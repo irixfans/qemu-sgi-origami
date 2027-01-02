@@ -985,7 +985,7 @@ in model runs under heavy host load; evidence
 ``ia64-icount-erases-2027-01-01``). In both modes the stock PROM erases six
 128 KiB sectors of the flash variable store: CPU 0 enters the erase routine at
 ``0xff4dea10`` six times, with sectors ``0xa`` to ``0xf``, and each erase is a
-loop of 65,536 stores (*established* from the trace). ``-icount`` adds no
+loop of 65,536 stores (from the trace). ``-icount`` adds no
 erases. Two polls of the running ``-icount`` trace put a store at about 3.6 ms,
 which is about 24 of the 35 minutes in those loops. About 10 minutes are
 unexplained. Whether the rate holds between the polls, and why a store costs
