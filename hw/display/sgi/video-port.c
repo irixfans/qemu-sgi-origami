@@ -228,14 +228,21 @@ static void unpack_row_rgb(SGIVideoPacking p, const uint8_t *src,
     size_t luma = (size_t)y * f->fmt.width;
     size_t chroma = (size_t)y * (f->fmt.width / 2);
     unsigned sh = f->fmt.depth - 8;
-    /* Over 256 for BT.601 and over 1024 for BT.709. */
-    static const int matrix[2][3][3] = {
-        { { 66, 129, 25 }, { -38, -74, 112 }, { 112, -94, -18 } },
-        { { 187, 629, 63 }, { -103, -347, 450 }, { 450, -409, -41 } },
+    /* 8 bits: over 256 for BT.601, 1024 for BT.709. 10 bits: over 16384. */
+    static const int matrix[2][2][3][3] = {
+        {
+            { { 66, 129, 25 }, { -38, -74, 112 }, { 112, -94, -18 } },
+            { { 187, 629, 63 }, { -103, -347, 450 }, { 450, -409, -41 } },
+        }, {
+            { { 4195, 8236, 1599 }, { -2421, -4754, 7175 },
+              { 7175, -6008, -1167 } },
+            { { 2983, 10034, 1013 }, { -1644, -5531, 7175 },
+              { 7175, -6517, -658 } },
+        },
     };
-    bool hd = f->fmt.width > 720;
-    const int (*m)[3] = matrix[hd];
-    unsigned q = hd ? 10 : 8;
+    bool hd = f->fmt.width > 720, deep = p == SGI_PACK_444_10;
+    const int (*m)[3] = matrix[deep][hd];
+    unsigned q = deep ? 14 : hd ? 10 : 8;
 
     for (unsigned i = 0; i < f->fmt.width / 2; i++) {
         int a[3], b[3], sum[3];
@@ -331,7 +338,8 @@ static void rgb_store(SGIVideoPacking p, uint8_t *dst, unsigned x,
 
 /*
  * 4:2:2 to RGB, the inverse of the output direction, chroma repeated over
- * the pair. Worked at 10 bits whatever the depths.
+ * the pair. Worked at 10 bits whatever the depths; white is 1023 in a
+ * 10-bit packing and 4 * 255 in an 8-bit one.
  */
 static void pack_row_rgb(SGIVideoPacking p, const SGIVideoFrame *f,
                          unsigned y, uint8_t *dst)
@@ -339,18 +347,25 @@ static void pack_row_rgb(SGIVideoPacking p, const SGIVideoFrame *f,
     size_t luma = (size_t)y * f->fmt.width;
     size_t chroma = (size_t)y * (f->fmt.width / 2);
     unsigned up = 10 - f->fmt.depth;
-    bool hd = f->fmt.width > 720;
-    int rv = hd ? 459 : 409, gu = hd ? 55 : 100, gv = hd ? 136 : 208;
-    int bu = hd ? 541 : 516;
+    /* Y, Cr to R, Cb and Cr to G, Cb to B. */
+    static const int matrix[2][2][5] = {
+        { { 298, 409, 100, 208, 516 }, { 298, 459, 55, 136, 541 } },
+        { { 19133, 26226, 6438, 13359, 33148 },
+          { 19133, 29459, 3504, 8757, 34711 } },
+    };
+    bool deep = p == SGI_PACK_444_10;
+    const int *m = matrix[deep][f->fmt.width > 720];
+    unsigned q = deep ? 14 : 8;
+    int half = 1 << (q - 1);
 
     for (unsigned x = 0; x < f->fmt.width; x++) {
-        int l = 298 * ((f->y[luma + x] << up) - 64);
+        int l = m[0] * ((f->y[luma + x] << up) - 64) + half;
         int u = (f->cb[chroma + x / 2] << up) - 512;
         int v = (f->cr[chroma + x / 2] << up) - 512;
         int c[3] = {
-            (l + rv * v + 128) >> 8,
-            (l - gu * u - gv * v + 128) >> 8,
-            (l + bu * u + 128) >> 8,
+            (l + m[1] * v) >> q,
+            (l - m[2] * u - m[3] * v) >> q,
+            (l + m[4] * u) >> q,
         };
 
         for (int k = 0; k < 3; k++) {

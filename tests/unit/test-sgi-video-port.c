@@ -181,6 +181,50 @@ static void test_pack_rgb_hd(void)
     sgi_video_frame_free(fr);
 }
 
+/*
+ * 10 bits in RGB and back: every grey is kept, white is full scale, and one
+ * colour agrees with BT.601 and BT.709 worked out in full.
+ */
+static void test_pack_rgb_10(void)
+{
+    static const unsigned widths[] = { 720, 1920 };
+    static const uint16_t ycc[][3] = { { 368, 534, 790 }, { 308, 566, 799 } };
+    static const uint32_t rgb[][3] = { { 800, 120, 400 }, { 801, 120, 399 } };
+
+    for (unsigned k = 0; k < ARRAY_SIZE(widths); k++) {
+        unsigned w = widths[k];
+        SGIVideoFormat f = fmt(w, 1, 10);
+        SGIVideoFrame *fr = sgi_video_frame_new(&f);
+        SGIVideoFrame *back = sgi_video_frame_new(&f);
+        g_autofree uint8_t *out = g_malloc(4 * w);
+
+        for (unsigned from = 64; from <= 940; from += w) {
+            for (unsigned x = 0; x < w; x++) {
+                fr->y[x] = MIN(from + x, 940);
+            }
+            sgi_video_pack_row(SGI_PACK_444_10, fr, 0, out);
+            sgi_video_unpack_row(SGI_PACK_444_10, out, back, 0);
+            g_assert_cmpmem(back->y, 2 * w, fr->y, 2 * w);
+            g_assert_cmpmem(back->cb, w, fr->cb, w);
+            g_assert_cmpmem(back->cr, w, fr->cr, w);
+        }
+        g_assert_cmphex((uint32_t)ldl_be_p(out + 4 * (w - 1)), ==,
+                        0xfffffffc);
+
+        stl_be_p(out, 800u << 22 | 120 << 12 | 400 << 2);
+        stl_be_p(out + 4, 800u << 22 | 120 << 12 | 400 << 2);
+        sgi_video_unpack_row(SGI_PACK_444_10, out, back, 0);
+        g_assert_cmpuint(back->y[0], ==, ycc[k][0]);
+        g_assert_cmpuint(back->cb[0], ==, ycc[k][1]);
+        g_assert_cmpuint(back->cr[0], ==, ycc[k][2]);
+        sgi_video_pack_row(SGI_PACK_444_10, back, 0, out);
+        g_assert_cmphex((uint32_t)ldl_be_p(out), ==,
+                        rgb[k][0] << 22 | rgb[k][1] << 12 | rgb[k][2] << 2);
+        sgi_video_frame_free(fr);
+        sgi_video_frame_free(back);
+    }
+}
+
 /* A frame kept packed shows its own RGB, and has planes once unpacked. */
 static void test_packed_frame(void)
 {
@@ -253,8 +297,8 @@ static void test_rgb_10_10_10_2(void)
     g_assert_cmpuint(sgi_video_packing_depth(SGI_PACK_444_10), ==, 10);
     /* Pure red then pure green, the alpha bits set on the first. */
     sgi_video_unpack_row(SGI_PACK_444_10, px, fr, 0);
-    g_assert_cmpuint(fr->y[0], ==, 328);
-    g_assert_cmpuint(fr->y[1], ==, 579);
+    g_assert_cmpuint(fr->y[0], ==, 326);
+    g_assert_cmpuint(fr->y[1], ==, 578);
     g_assert_cmpuint(fr->cb[0], ==, 288);
     g_assert_cmpuint(fr->cr[0], ==, 548);
     /* A pair of one colour packs back to its fields, alpha clear. */
@@ -265,10 +309,10 @@ static void test_rgb_10_10_10_2(void)
     w = ldl_be_p(out);
     g_assert_cmphex(w, ==, (uint32_t)ldl_be_p(out + 4));
     g_assert_cmpuint(w & 3, ==, 0);
-    /* BT.601 limited range: R 532, G 344, B 266 for these samples. */
-    g_assert_cmpint(abs((int)(w >> 22) - 532), <=, 1);
-    g_assert_cmpint(abs((int)((w >> 12) & 0x3ff) - 344), <=, 1);
-    g_assert_cmpint(abs((int)((w >> 2) & 0x3ff) - 266), <=, 1);
+    /* BT.601 limited range, rounded. */
+    g_assert_cmpuint(w >> 22, ==, 533);
+    g_assert_cmpuint((w >> 12) & 0x3ff, ==, 345);
+    g_assert_cmpuint((w >> 2) & 0x3ff, ==, 267);
     sgi_video_frame_free(fr);
 }
 
@@ -584,6 +628,7 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-video-port/pack-rgb", test_pack_rgb);
     g_test_add_func("/sgi-video-port/pack-rgb-clamps", test_pack_rgb_clamps);
     g_test_add_func("/sgi-video-port/pack-rgb-hd", test_pack_rgb_hd);
+    g_test_add_func("/sgi-video-port/pack-rgb-10", test_pack_rgb_10);
     g_test_add_func("/sgi-video-port/packed-frame", test_packed_frame);
     g_test_add_func("/sgi-video-port/rgb-10-10-10-2", test_rgb_10_10_10_2);
     g_test_add_func("/sgi-video-port/format-clamp", test_format_clamp);

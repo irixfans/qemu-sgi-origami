@@ -612,6 +612,14 @@ static void ycc(bool hd, const double c[3], double o[3])
     o[2] = 128 + 224 / 255.0 * 0.5 * (c[0] - l) / (1 - kr);
 }
 
+/* The frame stores four times a component in 10 bits, whose white is 1023. */
+static void to_255(double c[3], unsigned depth)
+{
+    for (int k = 0; k < 3 && depth == 10; k++) {
+        c[k] *= 4 * 255.0 / 1023;
+    }
+}
+
 /* Sample i of a Y4M frame: a byte, or 16 bits little endian. */
 static int sample(const uint8_t *p, unsigned i, unsigned step)
 {
@@ -651,7 +659,7 @@ static void rgb_frame(const char *packing, unsigned depth, unsigned raster,
     const bool bottom_up = order != FORWARD;
     const unsigned rw = hd ? 1920 : 720, rh = hd ? 1080 : pal ? 576 : 486;
     unsigned bpp = depth == 8 ? 3 : 4, step = depth == 8 ? 1 : 2;
-    unsigned scale = depth == 8 ? 1 : 4, tol = depth == 8 ? 1 : 2;
+    unsigned scale = depth == 8 ? 1 : 4, tol = 1;
     size_t row = rw * bpp, off = bottom_up ? 0 : 0x1000;
     unsigned pages = (off + row * rh + 0x3fff) >> 14;
     bool pooled = pal || (hd && depth == 10);
@@ -736,8 +744,10 @@ static void rgb_frame(const char *packing, unsigned depth, unsigned raster,
             unsigned cr = cb + rw * rh / 2;
 
             rgb_at(x, y, c);
+            to_255(c, depth);
             ycc(hd, c, a);
             rgb_at(x + 1, y, c);
+            to_255(c, depth);
             ycc(hd, c, b);
             g_assert_cmpint(abs(sample(p, y * rw + x, step) -
                                 (int)lround(a[0] * scale)), <=, tol);
@@ -1645,6 +1655,13 @@ static void write_rgb_flat_sd(const char *path)
  * packing's depth. That conversion is the model's choice (an approximation),
  * the inverse of the output rule.
  */
+/* A component of 0 to 255 in the packing's depth. */
+static int component(double v, unsigned depth)
+{
+    return depth == 8 ? channel(v) :
+           MIN(MAX(lround(v * 1023 / 255), 0), 1023);
+}
+
 static void source_rgb(const char *packing, unsigned depth, unsigned w,
                        unsigned h)
 {
@@ -1694,7 +1711,7 @@ static void source_rgb(const char *packing, unsigned depth, unsigned w,
     want[1] = l - (kb * du + kr * dv) / (1 - kr - kb);
     want[2] = l + du;
     for (int k = 0; k < 3; k++) {
-        want_c[k] = channel(want[k]) * (int)scale;
+        want_c[k] = component(want[k], depth);
     }
     for (unsigned i = 0; i < w * h; i++) {
         if (depth == 8) {
@@ -1710,7 +1727,7 @@ static void source_rgb(const char *packing, unsigned depth, unsigned w,
             for (int k = 0; k < 3; k++) {
                 int v = (word >> (22 - 10 * k)) & 0x3ff;
 
-                g_assert_cmpint(abs(v - want_c[k]), <=, 2 * scale);
+                g_assert_cmpint(abs(v - want_c[k]), <=, 1);
             }
         }
     }
@@ -1795,7 +1812,7 @@ static void source_rgb_bottom_up(const char *packing, unsigned depth,
     field_ns = FIELD_NS;
     got = guest_read(IN_HOST, row * h);
     for (unsigned m = 0; m < 200; m++) {
-        want_row[m] = channel(255.0 / 219 * (20 + (int)m - 16)) * (int)scale;
+        want_row[m] = component(255.0 / 219 * (20 + (int)m - 16), depth);
     }
     for (unsigned r = 0; r < h; r++) {
         int want = want_row[(h - 1 - r) % 200];
@@ -1813,7 +1830,7 @@ static void source_rgb_bottom_up(const char *packing, unsigned depth,
                 for (int k = 0; k < 3; k++) {
                     int v = (word >> (22 - 10 * k)) & 0x3ff;
 
-                    g_assert_cmpint(abs(v - want), <=, 2 * scale);
+                    g_assert_cmpint(abs(v - want), <=, 1);
                 }
             }
         }

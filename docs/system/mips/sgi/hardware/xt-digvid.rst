@@ -1798,7 +1798,9 @@ For ``444_8`` and ``444_10`` the model converts each pixel's RGB components
 (bytes, or the three 10-bit fields), taken as full-range, to limited-range
 ITU-R BT.601 Y, or BT.709 in a picture more than 720 samples wide, and a
 pixel pair's chroma from the average of the pair's RGB
-(a box filter, so chroma is mid-sited between the pair). The converter's
+(a box filter, so chroma is mid-sited between the pair). White is 255 in
+``444_8`` and 1023 in ``444_10``, whose factors up to 720 samples are those
+of the library's full-range 10-bit rows below. The converter's
 coefficients, offsets, range and filter taps (its colour-space choice among
 601, 709 and 240M, and head or full range, depends on a Flame setting not
 known here) are *unknown* in value, so this is an *approximation*: the guide
@@ -1875,8 +1877,11 @@ are *unknown*. For 4:2:2 memory against 4:2:2 video of the same standard
 the library programs the converter as the identity with the chroma
 interpolator and decimator off (*software expectation*), so the samples
 pass unchanged (*inferred*); the model copies them for the ``8``, ``10``,
-``10in16l`` and ``10in16r`` packings. The comparison that follows is with the
-model's BT.601 matrix, for pictures up to 720 samples wide. Its output luma, 66, 129
+``10in16l`` and ``10in16r`` packings. The model's ``444_10`` factors for pictures up to 720 samples wide are
+these rows to 14 bits, with G's part of Y one unit higher so that the row
+sums to white. Its BT.709 ones are worked out the same way from BT.709's
+weights, and no row was compared with them. The comparison that follows is with its ``444_8``
+matrix up to 720 samples wide. Its output luma, 66, 129
 and 25 over 256, has each coefficient within 0.002 of the full-range
 row's, which is 0.79 of an 8-bit step at white (66 over 256 alone is 0.45
 of a step off). Its input matrix, 298, 409, 100, 208 and 516 over 256, is
@@ -1884,7 +1889,7 @@ of a step off). Its input matrix, 298, 409, 100, 208 and 516 over 256, is
 rows' words (409 is 0.19, 208 0.35, 516 0.37, 100 0.59 and the luma term
 about 0.3), at most about one 8-bit step at saturated chroma (0.94 by
 exhaustive search). Each is an
-*approximation*. The model's chroma output rows were not compared with
+*approximation*. The model's ``444_8`` chroma output rows were not compared with
 the chroma rows above, so their agreement is *unknown*.
 
 The frame is read when its slot completes. The console shows a whole frame of
