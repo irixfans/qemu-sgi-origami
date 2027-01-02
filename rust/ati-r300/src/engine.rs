@@ -37,9 +37,11 @@ use crate::vram::Vram;
 
 /// Version 3 states lack the board memory registers, which a load sets from the lent memory.
 pub(crate) const STATE_VERSION: u32 = 4;
-const BATCH: usize = 8192;
 /// Pixels tested per slice, covered or not: bounds the time one call holds the caller.
 const SLICE: usize = 1 << 15;
+/// What a covered pixel takes of a slice, plus one for each of its program's instructions:
+/// shading and storing it costs far more than testing it.
+const COVERED: usize = 8;
 /// Vertices shaded, or primitives assembled, per step of a draw's setup.
 const SETUP: usize = 256;
 /// Pixels one triangle or point is charged against a slice for its setup, covered or not.
@@ -991,6 +993,8 @@ impl<M: HostMem> R300Engine<M> {
     fn run_job(&mut self, mut job: Job) -> Option<Job> {
         let mut batch: Vec<crate::raster::Sample> = Vec::new();
         let mut left = SLICE;
+        let levels = job.cfg.fprog.levels.iter();
+        let covered = COVERED + levels.map(|l| l.alu.len() + l.tex.len()).sum::<usize>();
         // A full chunk of setup fills a slice; a small draw goes on to its pixels at once.
         while let Some(setup) = job.setup.as_mut() {
             if left == 0 {
@@ -1038,11 +1042,7 @@ impl<M: HostMem> R300Engine<M> {
             match tri.next(&mut left) {
                 Some(s) => {
                     batch.push(s);
-                    if batch.len() >= BATCH
-                        && !self.flush(&job.cfg, &mut batch, (&mut job.seen, &mut job.hidden))
-                    {
-                        return None;
-                    }
+                    left = left.saturating_sub(covered - 1);
                 }
                 None if left > 0 => job.cur = None,
                 None => {}

@@ -1003,6 +1003,21 @@ fn a_draw_of_many_vertices_is_set_up_in_steps_and_draws_what_small_draws_draw() 
     assert!(b.board.bytes() == split.board.bytes());
 }
 
+#[test]
+fn a_slice_of_covered_pixels_is_an_eighth_of_a_slice_of_tested_ones_at_most() {
+    let mut b = bench();
+    start_large_draw(&mut b);
+    let (mut most, mut before) = (0, 0);
+    while b.eng.wait_idle(0, 1) != Idle::Yes {
+        let now = b.eng.stats().fragments;
+        (most, before) = (most.max(now - before), now);
+    }
+    assert!(
+        most > 0 && most <= (1 << 15) / 8,
+        "{most} fragments in one call"
+    );
+}
+
 /// A large draw with its first slice rasterised: the draw is part-way through, its op pending.
 fn draw_in_flight(b: &mut Bench) -> u64 {
     start_large_draw(b);
